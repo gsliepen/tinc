@@ -142,7 +142,7 @@ bool read_rsa_public_key(connection_t *c) {
 		return false;
 	}
 
-#ifndef LIBRESSL_VERSION_NUMBER
+#if !defined(LIBRESSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x30000000L
 	c->rsa_key = PEM_read_PUBKEY(fp, &c->rsa_key, NULL, NULL);
 #else
 	RSA *rsa_key = RSA_new();
