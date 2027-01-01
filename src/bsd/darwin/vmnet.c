@@ -76,22 +76,28 @@ static void macos_vmnet_read(void) {
 		return;
 	}
 
-	int pkt_count = 1;
-	struct vmpktdesc packet = {
-		.vm_flags = 0,
-		.vm_pkt_size = max_packet_size,
-		.vm_pkt_iov = &read_iov_in,
-		.vm_pkt_iovcnt = 1,
-	};
+	/* Read all packets that are available, not just one per event. */
+	for(int i = 0; i < 256; i++) {
+		int pkt_count = 1;
+		read_iov_in.iov_len = max_packet_size;
+		struct vmpktdesc packet = {
+			.vm_flags = 0,
+			.vm_pkt_size = max_packet_size,
+			.vm_pkt_iov = &read_iov_in,
+			.vm_pkt_iovcnt = 1,
+		};
 
-	if_status = vmnet_read(vmnet_if, &packet, &pkt_count);
+		vmnet_return_t status = vmnet_read(vmnet_if, &packet, &pkt_count);
 
-	if(if_status != VMNET_SUCCESS) {
-		logger(DEBUG_ALWAYS, LOG_ERR, "Unable to read packet: %s", str_vmnet_status(if_status));
-		return;
-	}
+		if(status != VMNET_SUCCESS) {
+			logger(DEBUG_ALWAYS, LOG_ERR, "Unable to read packet: %s", str_vmnet_status(status));
+			return;
+		}
 
-	if(pkt_count && packet.vm_pkt_iovcnt) {
+		if(!pkt_count || !packet.vm_pkt_iovcnt) {
+			return;
+		}
+
 		struct iovec read_iov_out = {
 			.iov_base = packet.vm_pkt_iov->iov_base,
 			.iov_len = packet.vm_pkt_size,
@@ -99,7 +105,6 @@ static void macos_vmnet_read(void) {
 
 		if(writev(read_socket[1], &read_iov_out, 1) < 0) {
 			logger(DEBUG_ALWAYS, LOG_ERR, "Unable to write to read socket: %s", strerror(errno));
-			return;
 		}
 	}
 }
@@ -108,6 +113,18 @@ int macos_vmnet_open(const char device[]) {
 	if(socketpair(AF_UNIX, SOCK_DGRAM, 0, read_socket)) {
 		logger(DEBUG_ALWAYS, LOG_ERR, "Unable to create socket: %s", strerror(errno));
 		return -1;
+	}
+
+	/* On macOS, AF_UNIX datagram sockets default to a 4 KiB receive buffer
+	   (net.local.dgram.recvspace), which holds only two full-sized frames.
+	   Bursts from the host then fail with ENOBUFS and are dropped. */
+	int bufsize = 2 * 1024 * 1024;
+
+	for(int i = 0; i < 2; i++) {
+		if(setsockopt(read_socket[i], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize)) ||
+		                setsockopt(read_socket[i], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize))) {
+			logger(DEBUG_ALWAYS, LOG_WARNING, "Unable to enlarge vmnet socket buffer: %s", strerror(errno));
+		}
 	}
 
 	xpc_object_t if_desc = xpc_dictionary_create(NULL, NULL, 0);
