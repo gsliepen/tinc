@@ -110,6 +110,18 @@ int macos_vmnet_open(const char device[]) {
 		return -1;
 	}
 
+	/* On macOS, AF_UNIX datagram sockets default to a 4 KiB receive buffer
+	   (net.local.dgram.recvspace), which holds only two full-sized frames.
+	   Bursts from the host then fail with ENOBUFS and are dropped. */
+	int bufsize = 2 * 1024 * 1024;
+
+	for(int i = 0; i < 2; i++) {
+		if(setsockopt(read_socket[i], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize)) ||
+		                setsockopt(read_socket[i], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize))) {
+			logger(DEBUG_ALWAYS, LOG_WARNING, "Unable to enlarge vmnet socket buffer: %s", strerror(errno));
+		}
+	}
+
 	xpc_object_t if_desc = xpc_dictionary_create(NULL, NULL, 0);
 	xpc_dictionary_set_uint64(if_desc, vmnet_operation_mode_key,
 	                          !strncmp(device, "vmnet-bridged", 14) ? VMNET_BRIDGED_MODE :
